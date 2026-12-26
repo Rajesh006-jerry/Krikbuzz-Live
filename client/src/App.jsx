@@ -1346,174 +1346,113 @@ function AskMatch({ token, matchId, hidden = false }) {
   );
 }
 
-function parseOverProgress(value) {
-  const raw = String(value ?? "0.0");
-  const [overPart, ballPart = "0"] = raw.split(".");
-  const completed = Math.max(0, Number.parseInt(overPart, 10) || 0);
-  const balls = Math.max(0, Math.min(5, Number.parseInt(ballPart, 10) || 0));
-  return { completed, balls };
-}
-
 function PredictionPanel({
   token,
-  liveExternal,
-  onLeaderboard,
   matchId,
   matchStatus,
-  isUpcoming = false,
-  username = "",
-  notificationsEnabled = false,
+  selectedMatch,
   hidden = false,
 }) {
-  const [bucket, setBucket] = useState("");
+  const [selectedTeam, setSelectedTeam] = useState("");
+  const [voteSummary, setVoteSummary] = useState({
+    totalVotes: 0,
+    votes: [],
+    myVote: null,
+  });
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [picks, setPicks] = useState([]);
-  const previousPicksRef = useRef(new Map());
-  const hasLoadedPicksRef = useRef(false);
-  const noticeTimerRef = useRef(null);
-  const progress = parseOverProgress(liveExternal?.overs);
-  const demo = matchId === "demo";
-  const innings = Math.max(1, Number(liveExternal?.innings_id) || 1);
+
+  const teams = useMemo(() => {
+    return [selectedMatch?.team1, selectedMatch?.team2]
+      .filter(Boolean)
+      .map((team, index) => {
+        const name = displayText(
+          team?.name || team?.short_name || team?.shortName,
+          `Team ${index + 1}`,
+        );
+        const id = String(
+          team?.id ?? team?.teamId ?? team?.team_id ?? name,
+        );
+        return { id, name };
+      });
+  }, [selectedMatch]);
+
   const matchFinished =
-    /completed|complete|won by|drawn|abandoned|no result|result/i.test(
-      String(matchStatus || liveExternal?.status || ""),
+    /completed|complete|won by|drawn|abandoned|no result|result|finished|match over/i.test(
+      String(matchStatus || selectedMatch?.status || selectedMatch?.state || ""),
     );
-  // Fans may predict the first over before a scheduled match starts. Once live,
-  // only the next not-yet-started over is available; completed matches stay read-only.
-  const nextOver =
-    isUpcoming && !matchFinished
-      ? 1
-      : demo
-        ? Math.floor((score?.legalBalls || 0) / 6) + 1
-        : progress.completed + (progress.balls > 0 ? 2 : 1);
-  const canPredict =
+  const canVote =
     Boolean(matchId) &&
-    (demo
-      ? Boolean(score) && (score.legalBalls || 0) % 6 === 0
-      : isUpcoming && !matchFinished
-        ? true
-        : Boolean(liveExternal) &&
-          liveExternal?.overs != null &&
-          !matchFinished);
+    matchId !== "demo" &&
+    teams.length === 2 &&
+    teams[0].id !== teams[1].id &&
+    !matchFinished;
 
-  useEffect(() => {
-    setBucket("");
-    setNotice("");
-    previousPicksRef.current = new Map();
-    hasLoadedPicksRef.current = false;
-  }, [matchId]);
-  useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
-
-  const loadPicks = useCallback(async () => {
-    if (!matchId) {
-      setPicks([]);
+  const loadVotes = useCallback(async () => {
+    if (!matchId || matchId === "demo") {
+      setVoteSummary({ totalVotes: 0, votes: [], myVote: null });
       return;
     }
     try {
-      // Load the full match's picks so a user's previous over can be detected when it settles.
       const data = await API(
-        `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+        `/api/matches/${encodeURIComponent(matchId)}/winner-votes`,
         {},
         token,
       );
-      const nextPicks = data.picks || [];
-      if (hasLoadedPicksRef.current) {
-        const newlySettled = nextPicks.find((pick) => {
-          const previous = previousPicksRef.current.get(String(pick._id));
-          return (
-            pick.username === username &&
-            pick.settled &&
-            previous &&
-            !previous.settled
-          );
-        });
-        if (newlySettled) {
-          const points = Number(newlySettled.points) || 0;
-          const result =
-            points >= 10
-              ? `Prediction won! You earned ${points} points for over ${newlySettled.over}.`
-              : points > 0
-                ? `Good try! Your prediction was close. You earned ${points} points.`
-                : `Prediction missed for over ${newlySettled.over}. Better luck next over!`;
-          setNotice(result);
-          window.clearTimeout(noticeTimerRef.current);
-          noticeTimerRef.current = window.setTimeout(() => setNotice(""), 8000);
-          if (
-            notificationsEnabled &&
-            typeof Notification !== "undefined" &&
-            Notification.permission === "granted"
-          ) {
-            new Notification(
-              points >= 10
-                ? "Krikbuzz prediction won!"
-                : "Krikbuzz prediction result",
-              { body: result },
-            );
-          }
-        }
-      }
-      previousPicksRef.current = new Map(
-        nextPicks.map((pick) => [String(pick._id), pick]),
+      setVoteSummary({
+        totalVotes: Number(data.totalVotes) || 0,
+        votes: Array.isArray(data.votes) ? data.votes : [],
+        myVote: data.myVote || null,
+      });
+      setSelectedTeam((current) =>
+        current || (data.myVote?.teamId ? String(data.myVote.teamId) : ""),
       );
-      hasLoadedPicksRef.current = true;
-      setPicks(nextPicks);
-    } catch {
-      setPicks([]);
+      setError("");
+    } catch (err) {
+      setError(err.message || "Could not load fan votes.");
     }
-  }, [
-    matchId,
-    nextOver,
-    innings,
-    token,
-    matchFinished,
-    username,
-    notificationsEnabled,
-  ]);
+  }, [matchId, token]);
 
   useEffect(() => {
-    if (!matchId) return undefined;
-    onLeaderboard();
-    loadPicks();
-    const timer = setInterval(() => {
-      onLeaderboard();
-      loadPicks();
-    }, 7000);
-    return () => clearInterval(timer);
-  }, [matchId, onLeaderboard, loadPicks]);
+    setSelectedTeam("");
+    setNotice("");
+    setError("");
+    setVoteSummary({ totalVotes: 0, votes: [], myVote: null });
+    loadVotes();
+    if (!matchId || matchId === "demo") return undefined;
+    const timer = window.setInterval(loadVotes, 7000);
+    return () => window.clearInterval(timer);
+  }, [matchId, loadVotes]);
 
-  const lock = async () => {
-    if (!bucket || !canPredict) return;
+  const submitVote = async () => {
+    const team = teams.find((item) => item.id === selectedTeam);
+    if (!team || !canVote || busy) return;
     setBusy(true);
     setNotice("");
+    setError("");
     try {
-      await API(
-        `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+      const data = await API(
+        `/api/matches/${encodeURIComponent(matchId)}/winner-votes`,
         {
           method: "POST",
-          body: JSON.stringify({ innings, over: nextOver, bucket }),
+          body: JSON.stringify({ teamId: team.id, teamName: team.name }),
         },
         token,
       );
-      setNotice(
-        `Your pick for over ${nextOver} is saved. Everyone can see it below.`,
-      );
-      setBucket("");
-      await Promise.all([onLeaderboard(), loadPicks()]);
+      setVoteSummary({
+        totalVotes: Number(data.totalVotes) || 0,
+        votes: Array.isArray(data.votes) ? data.votes : [],
+        myVote: data.myVote || { teamId: team.id, teamName: team.name },
+      });
+      setSelectedTeam(team.id);
+      setNotice(`Your vote for ${team.name} has been saved. You can change it before the match finishes.`);
     } catch (err) {
-      setNotice(err.message);
+      setError(err.message || "Could not save your vote.");
     } finally {
       setBusy(false);
     }
   };
-
-  const visiblePicks = matchFinished
-    ? picks
-    : picks.filter(
-        (pick) =>
-          Number(pick.innings || 1) === innings &&
-          Number(pick.over) === nextOver,
-      );
 
   return (
     <section
@@ -1524,103 +1463,158 @@ function PredictionPanel({
       <div className="section-heading">
         <div>
           <p className="eyebrow">PLAY ALONG</p>
-          <h2>Predict the over</h2>
+          <h2>Predict the winner</h2>
         </div>
         <span className="trophy">
-          <UiIcon name="target" size={14} /> Fan challenge
+          <UiIcon name="target" size={14} /> Fan vote
         </span>
       </div>
+
       <p className="muted-copy">
-        {canPredict
-          ? isUpcoming
-            ? "First-over predictions are open before this match begins. Lock a pick for innings 1, over 1."
-            : `Predict the runs in innings ${innings}, over ${nextOver}. Correct: 10 pts · Adjacent: 3 pts. Everyone's picks are visible below.`
-          : matchFinished
-            ? "This match has finished. Predictions are closed, but its previous fan picks remain visible."
-            : "Select an active live match or an upcoming fixture. Predictions lock when the over starts."}
+        {matchFinished
+          ? "Voting is closed for this match. Check how the fans voted below."
+          : teams.length === 2
+            ? "Which team do you think will win this match? Choose one team and cast your vote. You can change your vote until the match finishes."
+            : "Select a live or upcoming match to vote for the team you think will win."}
       </p>
-      <div className="prediction-options">
-        {["0-5", "6-10", "11+"].map((value) => (
-          <button
-            key={value}
-            className={bucket === value ? "chosen" : ""}
-            onClick={() => setBucket(value)}
-            disabled={!canPredict}
-          >
-            {value} runs
-          </button>
-        ))}
-      </div>
+
+      {teams.length === 2 ? (
+        <div
+          className="winner-vote-options"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+            gap: 10,
+            marginTop: 14,
+          }}
+        >
+          {teams.map((team, index) => {
+            const stats = voteSummary.votes.find(
+              (item) => String(item.teamId) === team.id,
+            );
+            const count = Number(stats?.count) || 0;
+            const percentage = Number(stats?.percentage) || 0;
+            const chosen = selectedTeam === team.id;
+            const alreadyVoted =
+              String(voteSummary.myVote?.teamId || "") === team.id;
+            return (
+              <button
+                key={team.id}
+                type="button"
+                onClick={() => setSelectedTeam(team.id)}
+                disabled={!canVote || busy}
+                aria-pressed={chosen}
+                style={{
+                  minWidth: 0,
+                  textAlign: "left",
+                  padding: 13,
+                  borderRadius: 13,
+                  border: chosen
+                    ? "2px solid var(--accent, #0ea5e9)"
+                    : "1px solid var(--line, #dbe3eb)",
+                  background: chosen
+                    ? "var(--accent-soft, rgba(14,165,233,.09))"
+                    : "var(--panel, #fff)",
+                  color: "var(--ink, #17212f)",
+                  cursor: canVote ? "pointer" : "not-allowed",
+                  opacity: canVote || matchFinished ? 1 : 0.65,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                <span
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    minWidth: 0,
+                  }}
+                >
+                  <b style={{ overflowWrap: "anywhere" }}>{team.name}</b>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 18,
+                      height: 18,
+                      flex: "0 0 18px",
+                      borderRadius: "50%",
+                      border: chosen
+                        ? "5px solid var(--accent, #0ea5e9)"
+                        : "1px solid var(--line, #9ca3af)",
+                    }}
+                  />
+                </span>
+                <span style={{ color: "var(--muted, #64748b)", fontSize: 12 }}>
+                  {alreadyVoted ? "Your vote" : `${count} fan votes`}
+                </span>
+                <span
+                  style={{
+                    height: 7,
+                    borderRadius: 99,
+                    background: "var(--line, #e2e8f0)",
+                    overflow: "hidden",
+                    display: "block",
+                  }}
+                >
+                  <span
+                    style={{
+                      display: "block",
+                      height: "100%",
+                      width: `${Math.max(0, Math.min(100, percentage))}%`,
+                      borderRadius: 99,
+                      background: "var(--accent, #0ea5e9)",
+                    }}
+                  />
+                </span>
+                <span
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontSize: 12,
+                    color: "var(--muted, #64748b)",
+                    gap: 6,
+                  }}
+                >
+                  <span>{count} votes</span>
+                  <b style={{ color: "var(--ink, #17212f)" }}>{percentage}%</b>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="muted-copy">Team details are not available for this match yet.</p>
+      )}
+
       <button
         className="lock-btn"
-        onClick={lock}
-        disabled={!bucket || !canPredict || busy}
+        type="button"
+        onClick={submitVote}
+        disabled={!selectedTeam || !canVote || busy}
+        style={{ marginTop: 12 }}
       >
         {busy
-          ? "Saving…"
-          : canPredict
-            ? bucket
-              ? `Lock ${bucket} runs for over ${nextOver}`
-              : `Choose a prediction for over ${nextOver}`
-            : "Predictions unavailable"}
+          ? "Saving vote…"
+          : matchFinished
+            ? "Voting closed"
+            : voteSummary.myVote
+              ? "Update my vote"
+              : "Submit vote"}
       </button>
-      {notice && (
-        <div
-          className={`prediction-result-toast ${/won|earned 10/i.test(notice) ? "won" : /missed/i.test(notice) ? "lost" : "close"}`}
-          role="status"
-        >
-          <span className="prediction-result-mark">
-            <UiIcon
-              name={
-                /won|earned 10/i.test(notice)
-                  ? "party"
-                  : /missed/i.test(notice)
-                    ? "target"
-                    : "clap"
-              }
-              size={17}
-            />
-          </span>
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice("")}
-            aria-label="Dismiss prediction result"
-          >
-            <UiIcon name="close" size={14} />
-          </button>
-        </div>
-      )}
-      <div className="picks-head">
-        <h3>
-          {matchFinished
-            ? "Previous fan picks · Match history"
-            : `Fan picks · Innings ${innings}, over ${nextOver}`}
-        </h3>
+
+      <div className="picks-head" style={{ marginTop: 16 }}>
+        <h3>Fan voting results</h3>
         <span>
-          {visiblePicks.length} {visiblePicks.length === 1 ? "pick" : "picks"}
+          {voteSummary.totalVotes} {voteSummary.totalVotes === 1 ? "vote" : "votes"}
         </span>
       </div>
-      {!visiblePicks.length ? (
-        <p className="muted-copy">
-          {matchFinished
-            ? "No predictions were recorded for this match."
-            : "No fan picks yet. Be the first to predict!"}
-        </p>
-      ) : (
-        <div className="fan-picks">
-          {visiblePicks.map((pick) => (
-            <div className="fan-pick" key={pick._id}>
-              <span className="pick-avatar">
-                {(pick.username || "F").slice(0, 1).toUpperCase()}
-              </span>
-              <b>{pick.username}</b>
-              <span>{`Innings ${pick.innings || 1} · Over ${pick.over}: ${pick.bucket}`}</span>
-              {pick.settled && <strong>+{pick.points} pts</strong>}
-            </div>
-          ))}
-        </div>
+      {!voteSummary.totalVotes && (
+        <p className="muted-copy">No votes yet. Be the first to support your team!</p>
       )}
+      {notice && <p className="muted-copy" role="status">{notice}</p>}
+      {error && <p className="inline-error" role="alert">{error}</p>}
     </section>
   );
 }
@@ -2449,7 +2443,14 @@ function Dashboard({
                   </div>
                   <div
                     className="match-carousel-controls"
-                    style={{ display: "flex", alignItems: "center", gap: 8 }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "nowrap",
+                      flex: "0 0 auto",
+                      whiteSpace: "nowrap",
+                    }}
                   >
                     <button
                       type="button"
@@ -2480,10 +2481,26 @@ function Dashboard({
                     >
                       <span aria-hidden="true">‹</span>
                     </button>
-                    <span className="count-chip" aria-live="polite">
+                    <span
+                      className="count-chip"
+                      aria-live="polite"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flex: "0 0 auto",
+                        minWidth: 48,
+                        whiteSpace: "nowrap",
+                        wordBreak: "keep-all",
+                        overflowWrap: "normal",
+                        lineHeight: 1,
+                        fontVariantNumeric: "tabular-nums",
+                        paddingInline: 7,
+                      }}
+                    >
                       {realLive.length
-                        ? `${visibleLiveIndex + 1} / ${realLive.length}`
-                        : "0 / 0"}
+                        ? `${visibleLiveIndex + 1}/${realLive.length}`
+                        : "0/0"}
                     </span>
                     <button
                       type="button"
@@ -2927,17 +2944,13 @@ function Dashboard({
               <PredictionPanel
                 hidden={isMobile && activeView !== "predict"}
                 token={token}
-                liveExternal={liveExternal}
-                onLeaderboard={loadLeaderboard}
                 matchId={selected}
+                selectedMatch={selectedMatch}
                 matchStatus={
                   selectedReal
                     ? matchStatusText(selectedReal)
                     : matchStatusText(selectedUpcoming)
                 }
-                isUpcoming={Boolean(selectedUpcoming)}
-                username={user.username}
-                notificationsEnabled={notificationsEnabled}
               />
 
               <AskMatch
