@@ -1425,9 +1425,20 @@ function PredictionPanel({
     return () => window.clearInterval(timer);
   }, [matchId, loadVotes]);
 
+  const voteAlreadySubmitted =
+    Boolean(voteSummary.myVote?.teamId) &&
+    String(voteSummary.myVote.teamId) === String(selectedTeam);
+
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = window.setTimeout(() => setNotice(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   const submitVote = async () => {
     const team = teams.find((item) => item.id === selectedTeam);
-    if (!team || !canVote || busy) return;
+    if (!team || !canVote || busy || voteAlreadySubmitted) return;
+    const isUpdatingVote = Boolean(voteSummary.myVote?.teamId);
     setBusy(true);
     setNotice("");
     setError("");
@@ -1446,7 +1457,11 @@ function PredictionPanel({
         myVote: data.myVote || { teamId: team.id, teamName: team.name },
       });
       setSelectedTeam(team.id);
-      setNotice(`Your vote for ${team.name} has been saved. You can change it before the match finishes.`);
+      setNotice(
+        isUpdatingVote
+          ? `Vote updated successfully for ${team.name}.`
+          : `Vote submitted successfully for ${team.name}.`,
+      );
     } catch (err) {
       setError(err.message || "Could not save your vote.");
     } finally {
@@ -1592,16 +1607,29 @@ function PredictionPanel({
         className="lock-btn"
         type="button"
         onClick={submitVote}
-        disabled={!selectedTeam || !canVote || busy}
-        style={{ marginTop: 12 }}
+        disabled={!selectedTeam || !canVote || busy || voteAlreadySubmitted}
+        style={{
+          marginTop: 12,
+          ...(voteAlreadySubmitted
+            ? {
+                background: "#16a34a",
+                borderColor: "#16a34a",
+                color: "#ffffff",
+                cursor: "default",
+                opacity: 1,
+              }
+            : {}),
+        }}
       >
         {busy
           ? "Saving vote…"
           : matchFinished
             ? "Voting closed"
-            : voteSummary.myVote
-              ? "Update my vote"
-              : "Submit vote"}
+            : voteAlreadySubmitted
+              ? "✓ Vote submitted"
+              : voteSummary.myVote
+                ? "Update vote"
+                : "Submit vote"}
       </button>
 
       <div className="picks-head" style={{ marginTop: 16 }}>
@@ -1613,7 +1641,28 @@ function PredictionPanel({
       {!voteSummary.totalVotes && (
         <p className="muted-copy">No votes yet. Be the first to support your team!</p>
       )}
-      {notice && <p className="muted-copy" role="status">{notice}</p>}
+      {notice && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            top: 20,
+            right: 20,
+            zIndex: 10000,
+            maxWidth: "min(360px, calc(100vw - 32px))",
+            padding: "12px 16px",
+            borderRadius: 12,
+            background: "#15803d",
+            color: "#ffffff",
+            boxShadow: "0 8px 24px rgba(0,0,0,.18)",
+            fontSize: 14,
+            fontWeight: 600,
+          }}
+        >
+          ✓ {notice}
+        </div>
+      )}
       {error && <p className="inline-error" role="alert">{error}</p>}
     </section>
   );
