@@ -1029,8 +1029,16 @@ if (ADMIN_USERNAME && ADMIN_PASSWORD) {
   console.warn("[auth] ADMIN_USERNAME or ADMIN_PASSWORD is missing; no admin account was synchronized.");
 }
 await restoreDemoState();
-let demoTimer = setInterval(() => makeBall().catch((error) => console.error("Simulator error:", error.message)), 3000);
 
+let demoTimer = null;
+
+if (NODE_ENV !== "production") {
+  demoTimer = setInterval(() => {
+    makeBall().catch((error) =>
+      console.error("Simulator error:", error.message)
+    );
+  }, 3000);
+}
 // Optional horizontal fan-out. Install redis + @socket.io/redis-adapter and set REDIS_URL to enable.
 if (REDIS_URL) {
   try {
