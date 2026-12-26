@@ -43,6 +43,14 @@ const predictionSchema = new mongoose.Schema({
   actualRuns: Number, points: { type: Number, default: 0 }, settled: { type: Boolean, default: false },
 }, { timestamps: true });
 predictionSchema.index({ matchId: 1, userId: 1, innings: 1, over: 1 }, { unique: true });
+const winnerVoteSchema = new mongoose.Schema({
+  matchId: { type: String, required: true, index: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  username: { type: String, default: "" },
+  teamId: { type: String, required: true },
+  teamName: { type: String, required: true },
+}, { timestamps: true });
+winnerVoteSchema.index({ matchId: 1, userId: 1 }, { unique: true });
 const pushSchema = new mongoose.Schema({ userId: mongoose.Schema.Types.ObjectId, subscription: mongoose.Schema.Types.Mixed }, { timestamps: true });
 const chatSchema = new mongoose.Schema({
   matchId: { type: String, index: true }, userId: mongoose.Schema.Types.ObjectId,
@@ -53,6 +61,7 @@ const chatSchema = new mongoose.Schema({
 const User = mongoose.models.User || mongoose.model("User", userSchema, "users");
 const Delivery = mongoose.models.Delivery || mongoose.model("Delivery", deliverySchema);
 const Prediction = mongoose.models.Prediction || mongoose.model("Prediction", predictionSchema);
+const WinnerVote = mongoose.models.WinnerVote || mongoose.model("WinnerVote", winnerVoteSchema, "winner_votes");
 const ChatMessage = mongoose.models.Message || mongoose.model("Message", chatSchema, "messages");
 const PushSubscription = mongoose.models.PushSubscription || mongoose.model("PushSubscription", pushSchema);
 
@@ -593,7 +602,7 @@ app.get("/api/scores/:kind", async (req, res) => {
     const data = await reply.json(); scoreCache.set(url, { at: Date.now(), data }); res.json(data);
   } catch (error) {
     console.warn(`Score feed ${kind} failed:`, error.message);
-    res.status(502).json({ error: `Score service is not reachable (${error.message}). Check the Python scraper on port 8000.` });
+    res.status(502).json({ error: `Score service is not reachable (${error.message}). Check the SCORE_API setting and Python scraper service.` });
   }
 });
 
@@ -704,6 +713,80 @@ app.get("/api/matches/:id/predictions", async (req, res) => {
     .sort({ innings: 1, over: 1, createdAt: 1 }).limit(300).lean();
   res.json({ picks });
 });
+
+async function winnerVoteSummary(matchId, userId) {
+  const [groups, totalVotes, myVote] = await Promise.all([
+    WinnerVote.aggregate([
+      { $match: { matchId } },
+      { $group: {
+        _id: { teamId: "$teamId", teamName: "$teamName" },
+        count: { $sum: 1 },
+      } },
+      { $sort: { count: -1, "_id.teamName": 1 } },
+    ]),
+    WinnerVote.countDocuments({ matchId }),
+    WinnerVote.findOne({ matchId, userId }).select("teamId teamName").lean(),
+  ]);
+  return {
+    matchId,
+    totalVotes,
+    votes: groups.map((group) => ({
+      teamId: group._id.teamId,
+      teamName: group._id.teamName,
+      count: group.count,
+      percentage: totalVotes ? Math.round((group.count / totalVotes) * 100) : 0,
+    })),
+    myVote: myVote ? { teamId: myVote.teamId, teamName: myVote.teamName } : null,
+  };
+}
+
+app.get("/api/matches/:id/winner-votes", auth, async (req, res) => {
+  try {
+    const matchId = String(req.params.id || "").trim().slice(0, 80);
+    if (!matchId || matchId === "demo") {
+      return res.status(400).json({ error: "Select a real live or upcoming match." });
+    }
+    res.json(await winnerVoteSummary(matchId, req.user.sub));
+  } catch (error) {
+    console.error("Winner vote summary failed:", error.message);
+    res.status(500).json({ error: "Could not load match votes." });
+  }
+});
+
+app.post("/api/matches/:id/winner-votes", auth, async (req, res) => {
+  try {
+    const matchId = String(req.params.id || "").trim().slice(0, 80);
+    const teamId = String(req.body?.teamId || "").trim().slice(0, 80);
+    const teamName = String(req.body?.teamName || "").trim().slice(0, 100);
+    if (!matchId || matchId === "demo") {
+      return res.status(400).json({ error: "Select a real live or upcoming match." });
+    }
+    if (!teamId || !teamName) {
+      return res.status(400).json({ error: "Choose one of the teams in this match." });
+    }
+
+    const filter = { matchId, userId: req.user.sub };
+    const update = { $set: { username: req.user.username, teamId, teamName } };
+    try {
+      await WinnerVote.findOneAndUpdate(filter, update, {
+        upsert: true,
+        new: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      });
+    } catch (error) {
+      // If two requests race for a first vote, the unique index keeps one vote per user.
+      if (error.code !== 11000) throw error;
+      await WinnerVote.updateOne(filter, update, { runValidators: true });
+    }
+
+    res.json({ status: "saved", ...(await winnerVoteSummary(matchId, req.user.sub)) });
+  } catch (error) {
+    console.error("Winner vote save failed:", error.message);
+    res.status(500).json({ error: "Could not save your vote. Please try again." });
+  }
+});
+
 async function settleExternalPredictions(matchId) {
   const pending = await Prediction.find({ matchId, settled: false }).select("_id innings over bucket").lean();
   if (!pending.length || matchId === "demo") return;
@@ -1020,7 +1103,7 @@ app.use(express.static("../client/dist"));
 app.get("*", (_req, res) => res.sendFile(new URL("../client/dist/index.html", import.meta.url).pathname));
 
 await mongoose.connect(MONGO_URI);
-await User.init(); await Delivery.init(); await Prediction.init(); await ChatMessage.init();
+await User.init(); await Delivery.init(); await Prediction.init(); await WinnerVote.init(); await ChatMessage.init();
 if (ADMIN_USERNAME && ADMIN_PASSWORD) {
   const username = ADMIN_USERNAME.toLowerCase();
   await User.findOneAndUpdate({ username }, { $set: { username, name: "Krikbuzz Admin", hash: await bcrypt.hash(ADMIN_PASSWORD, 12), role: "admin" } }, { upsert: true, new: true, setDefaultsOnInsert: true });
@@ -1029,16 +1112,15 @@ if (ADMIN_USERNAME && ADMIN_PASSWORD) {
   console.warn("[auth] ADMIN_USERNAME or ADMIN_PASSWORD is missing; no admin account was synchronized.");
 }
 await restoreDemoState();
-
 let demoTimer = null;
-
 if (NODE_ENV !== "production") {
   demoTimer = setInterval(() => {
-    makeBall().catch((error) =>
-      console.error("Simulator error:", error.message)
-    );
+    makeBall().catch((error) => console.error("Simulator error:", error.message));
   }, 3000);
+} else {
+  console.info("[simulator] Automatic demo-ball generation is disabled in production.");
 }
+
 // Optional horizontal fan-out. Install redis + @socket.io/redis-adapter and set REDIS_URL to enable.
 if (REDIS_URL) {
   try {
