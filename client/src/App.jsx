@@ -1640,6 +1640,7 @@ function Dashboard({
     () => window.matchMedia("(max-width: 760px)").matches,
   );
   const [type, setType] = useState("All");
+  const [liveMatchIndex, setLiveMatchIndex] = useState(0);
   const [liveData, setLiveData] = useState(null);
   const [upcomingData, setUpcomingData] = useState(null);
   const [externalDetails, setExternalDetails] = useState(null);
@@ -1694,6 +1695,10 @@ function Dashboard({
       ),
     [liveData, type],
   );
+  const visibleLiveIndex = realLive.length
+    ? liveMatchIndex % realLive.length
+    : 0;
+  const visibleLiveMatch = realLive[visibleLiveIndex] || null;
   const realUpcoming = useMemo(() => flatten(upcomingData), [upcomingData]);
   const selectedReal = useMemo(
     () => realLive.find((match) => String(match.id) === String(selected)),
@@ -2442,24 +2447,92 @@ function Dashboard({
                     <p className="eyebrow">ON THE FIELD</p>
                     <h2>Live & recent matches</h2>
                   </div>
-                  <span className="count-chip">{realLive.length}</span>
+                  <div
+                    className="match-carousel-controls"
+                    style={{ display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <button
+                      type="button"
+                      aria-label="Previous match"
+                      title="Previous match"
+                      disabled={realLive.length <= 1}
+                      onClick={() =>
+                        setLiveMatchIndex(
+                          (current) =>
+                            (current - 1 + realLive.length) % realLive.length,
+                        )
+                      }
+                      style={{
+                        width: 32,
+                        height: 32,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: "50%",
+                        border: "1px solid var(--line, #dbe3eb)",
+                        background: "var(--panel, #fff)",
+                        color: "var(--ink, #17212f)",
+                        cursor: realLive.length <= 1 ? "not-allowed" : "pointer",
+                        opacity: realLive.length <= 1 ? 0.45 : 1,
+                        fontSize: 20,
+                        lineHeight: 1,
+                      }}
+                    >
+                      <span aria-hidden="true">‹</span>
+                    </button>
+                    <span className="count-chip" aria-live="polite">
+                      {realLive.length
+                        ? `${visibleLiveIndex + 1} / ${realLive.length}`
+                        : "0 / 0"}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Next match"
+                      title="Next match"
+                      disabled={realLive.length <= 1}
+                      onClick={() =>
+                        setLiveMatchIndex(
+                          (current) => (current + 1) % realLive.length,
+                        )
+                      }
+                      style={{
+                        width: 32,
+                        height: 32,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: "50%",
+                        border: "1px solid var(--line, #dbe3eb)",
+                        background: "var(--panel, #fff)",
+                        color: "var(--ink, #17212f)",
+                        cursor: realLive.length <= 1 ? "not-allowed" : "pointer",
+                        opacity: realLive.length <= 1 ? 0.45 : 1,
+                        fontSize: 20,
+                        lineHeight: 1,
+                      }}
+                    >
+                      <span aria-hidden="true">›</span>
+                    </button>
+                  </div>
                 </div>
-                {!!realLive.length && (
+                {visibleLiveMatch && (
                   <div className="match-list-scroll">
-                    {realLive.map((match) => (
-                      <MatchCard
-                        key={match.id}
-                        match={match}
-                        selected={String(selected) === String(match.id)}
-                        onClick={() => {
-                          setSelected(String(match.id));
-                          setMobileScoreboardMatch(String(match.id));
-                          setExternalDetails(null);
-                          setExternalScorecard(null);
-                          setSummary(null);
-                        }}
-                      />
-                    ))}
+                    <MatchCard
+                      key={visibleLiveMatch.id}
+                      match={visibleLiveMatch}
+                      selected={
+                        String(selected) === String(visibleLiveMatch.id)
+                      }
+                      onClick={() => {
+                        setSelected(String(visibleLiveMatch.id));
+                        setMobileScoreboardMatch(
+                          String(visibleLiveMatch.id),
+                        );
+                        setExternalDetails(null);
+                        setExternalScorecard(null);
+                        setSummary(null);
+                      }}
+                    />
                   </div>
                 )}
                 {!realLive.length && (
@@ -2478,7 +2551,10 @@ function Dashboard({
                   {TYPES.map((item) => (
                     <button
                       key={item}
-                      onClick={() => setType(item)}
+                      onClick={() => {
+                        setType(item);
+                        setLiveMatchIndex(0);
+                      }}
                       className={type === item ? "selected" : ""}
                     >
                       {item}
