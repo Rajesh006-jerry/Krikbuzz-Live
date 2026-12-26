@@ -40,6 +40,6 @@ services:
         sync: false
       # Public HTTPS URL of the scraper
       - key: SCORE_API
-        value: https://krikbuzz-scraper.onrender.com
+        value: https://krikbuzz-scraper-q7dx.onrender.com
       - key: FRONTEND_ORIGIN
         value: https://krikbuzz-live-iota-seven.vercel.app
