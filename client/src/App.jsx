@@ -1431,6 +1431,65 @@ function AskMatch({ token, matchId, hidden = false }) {
   );
 }
 
+function getTeamVotingVisual(team, index) {
+  const name = String(
+    team?.name || team?.short_name || team?.shortName || team?.code || "",
+  ).trim();
+  const short = String(
+    team?.short_name || team?.shortName || team?.code || name,
+  ).trim().toUpperCase().slice(0, 3);
+  const searchable = `${name} ${team?.short_name || ""} ${team?.shortName || ""} ${team?.code || ""}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  const has = (...aliases) => aliases.some((alias) => {
+    const normalized = alias.toLowerCase();
+    return searchable === normalized || searchable.split(" ").includes(normalized) || searchable.includes(normalized);
+  });
+
+  const countryFlags = [
+    { aliases: ["india", "ind"], flag: "🇮🇳", color: "#f97316", short: "IND" },
+    { aliases: ["australia", "aus"], flag: "🇦🇺", color: "#eab308", short: "AUS" },
+    { aliases: ["england", "eng"], flag: "🏴", color: "#2563eb", short: "ENG" },
+    { aliases: ["pakistan", "pak"], flag: "🇵🇰", color: "#15803d", short: "PAK" },
+    { aliases: ["new zealand", "nz", "nzl"], flag: "🇳🇿", color: "#334155", short: "NZ" },
+    { aliases: ["south africa", "rsa", "sa"], flag: "🇿🇦", color: "#16a34a", short: "SA" },
+    { aliases: ["sri lanka", "sl"], flag: "🇱🇰", color: "#2563eb", short: "SL" },
+    { aliases: ["bangladesh", "ban"], flag: "🇧🇩", color: "#15803d", short: "BAN" },
+    { aliases: ["afghanistan", "afg"], flag: "🇦🇫", color: "#dc2626", short: "AFG" },
+    { aliases: ["ireland", "ire"], flag: "🇮🇪", color: "#16a34a", short: "IRE" },
+    { aliases: ["zimbabwe", "zim"], flag: "🇿🇼", color: "#ca8a04", short: "ZIM" },
+    { aliases: ["nepal", "nep"], flag: "🇳🇵", color: "#dc2626", short: "NEP" },
+    { aliases: ["netherlands", "ned"], flag: "🇳🇱", color: "#ea580c", short: "NED" },
+  ];
+  const national = countryFlags.find((entry) => has(...entry.aliases));
+
+  // Franchise teams do not have national flags, so show a compact team-colour crest instead.
+  const franchiseBadges = [
+    { aliases: ["chennai super kings", "csk"], badge: "CSK", color: "#f5c400", ink: "#172554" },
+    { aliases: ["royal challengers bengaluru", "royal challengers bangalore", "rcb"], badge: "RCB", color: "#c62828", ink: "#ffffff" },
+    { aliases: ["mumbai indians", "mi"], badge: "MI", color: "#1746a2", ink: "#ffffff" },
+    { aliases: ["kolkata knight riders", "kkr"], badge: "KKR", color: "#5b2c83", ink: "#f8d66d" },
+    { aliases: ["sunrisers hyderabad", "srh"], badge: "SRH", color: "#f26722", ink: "#ffffff" },
+    { aliases: ["rajasthan royals", "rr"], badge: "RR", color: "#e84393", ink: "#ffffff" },
+    { aliases: ["delhi capitals", "dc"], badge: "DC", color: "#17479e", ink: "#ffffff" },
+    { aliases: ["punjab kings", "pbks", "kxip"], badge: "PBKS", color: "#d71920", ink: "#ffffff" },
+    { aliases: ["lucknow super giants", "lsg"], badge: "LSG", color: "#00a6a6", ink: "#ffffff" },
+    { aliases: ["gujarat titans", "gt"], badge: "GT", color: "#1c2d5a", ink: "#ffffff" },
+  ];
+  const franchise = franchiseBadges.find((entry) => has(...entry.aliases));
+
+  const suppliedImage = [team?.flagUrl, team?.logoUrl, team?.imageUrl, team?.logo, team?.image]
+    .find((value) => typeof value === "string" && /^(https?:|data:image\/)/i.test(value));
+
+  if (suppliedImage) {
+    return { image: suppliedImage, color: franchise?.color || national?.color || "#0f766e", badge: short || `T${index + 1}`, ink: "#ffffff" };
+  }
+  if (national) return { flag: national.flag, color: national.color, badge: national.short, ink: "#ffffff" };
+  if (franchise) return { flag: null, color: franchise.color, badge: franchise.badge, ink: franchise.ink };
+  return { flag: null, color: index === 0 ? "#0f766e" : "#334155", badge: short || `T${index + 1}`, ink: "#ffffff" };
+}
+
 function PredictionPanel({
   token,
   matchId,
@@ -1459,7 +1518,7 @@ function PredictionPanel({
         const id = String(
           team?.id ?? team?.teamId ?? team?.team_id ?? name,
         );
-        return { id, name };
+        return { id, name, visual: getTeamVotingVisual(team, index) };
       });
   }, [selectedMatch]);
 
@@ -1584,8 +1643,8 @@ function PredictionPanel({
           style={{
             display: "grid",
             gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-            gap: 10,
-            marginTop: 14,
+            gap: 12,
+            marginTop: 16,
           }}
         >
           {teams.map((team, index) => {
@@ -1597,6 +1656,7 @@ function PredictionPanel({
             const chosen = selectedTeam === team.id;
             const alreadyVoted =
               String(voteSummary.myVote?.teamId || "") === team.id;
+            const visual = team.visual;
             return (
               <button
                 key={team.id}
@@ -1605,22 +1665,31 @@ function PredictionPanel({
                 disabled={!canVote || busy}
                 aria-pressed={chosen}
                 style={{
+                  position: "relative",
                   minWidth: 0,
+                  minHeight: 190,
+                  overflow: "hidden",
                   textAlign: "left",
-                  padding: 13,
-                  borderRadius: 13,
+                  padding: 14,
+                  borderRadius: 18,
                   border: chosen
-                    ? "2px solid var(--accent, #0ea5e9)"
+                    ? `2px solid ${visual.color}`
                     : "1px solid var(--line, #dbe3eb)",
                   background: chosen
-                    ? "var(--accent-soft, rgba(14,165,233,.09))"
-                    : "var(--panel, #fff)",
+                    ? `linear-gradient(150deg, ${visual.color}20 0%, var(--panel, #ffffff) 78%)`
+                    : "linear-gradient(150deg, #ffffff 0%, #f8fafc 100%)",
                   color: "var(--ink, #17212f)",
                   cursor: canVote ? "pointer" : "not-allowed",
                   opacity: canVote || matchFinished ? 1 : 0.65,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 8,
+                  alignItems: "stretch",
+                  gap: 11,
+                  boxShadow: chosen
+                    ? `0 8px 24px ${visual.color}20`
+                    : "0 4px 14px rgba(15,23,42,.045)",
+                  transform: chosen ? "translateY(-2px)" : "none",
+                  transition: "transform .18s ease, box-shadow .18s ease, border-color .18s ease",
                 }}
               >
                 <span
@@ -1628,32 +1697,101 @@ function PredictionPanel({
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: 8,
+                    gap: 6,
                     minWidth: 0,
                   }}
                 >
-                  <b style={{ overflowWrap: "anywhere" }}>{team.name}</b>
+                  <span
+                    style={{
+                      fontSize: 9,
+                      fontWeight: 800,
+                      letterSpacing: ".12em",
+                      color: chosen ? visual.color : "var(--muted, #64748b)",
+                    }}
+                  >
+                    {chosen ? "YOUR PICK" : "TAP TO SUPPORT"}
+                  </span>
                   <span
                     aria-hidden="true"
                     style={{
-                      width: 18,
-                      height: 18,
-                      flex: "0 0 18px",
+                      width: 19,
+                      height: 19,
+                      flex: "0 0 19px",
+                      display: "grid",
+                      placeItems: "center",
                       borderRadius: "50%",
-                      border: chosen
-                        ? "5px solid var(--accent, #0ea5e9)"
-                        : "1px solid var(--line, #9ca3af)",
+                      border: chosen ? `1px solid ${visual.color}` : "1px solid #cbd5e1",
+                      background: chosen ? visual.color : "transparent",
+                      color: "#ffffff",
+                      fontSize: 11,
+                      fontWeight: 900,
                     }}
-                  />
+                  >
+                    {chosen ? "✓" : ""}
+                  </span>
                 </span>
-                <span style={{ color: "var(--muted, #64748b)", fontSize: 12 }}>
-                  {alreadyVoted ? "Your vote" : `${count} fan votes`}
+
+                <span
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    minWidth: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 54,
+                      height: 54,
+                      flex: "0 0 54px",
+                      display: "grid",
+                      placeItems: "center",
+                      overflow: "hidden",
+                      borderRadius: 16,
+                      border: "1px solid rgba(148,163,184,.22)",
+                      background: visual.flag ? "#ffffff" : visual.color,
+                      color: visual.ink,
+                      boxShadow: "0 5px 13px rgba(15,23,42,.12)",
+                    }}
+                  >
+                    {visual.image ? (
+                      <img
+                        src={visual.image}
+                        alt={`${team.name} logo`}
+                        style={{ width: "100%", height: "100%", objectFit: "contain", padding: 5 }}
+                      />
+                    ) : visual.flag ? (
+                      <span style={{ fontSize: 34, lineHeight: 1 }}>{visual.flag}</span>
+                    ) : (
+                      <span style={{ fontSize: visual.badge.length > 3 ? 13 : 17, fontWeight: 900, letterSpacing: ".04em" }}>
+                        {visual.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                    <b style={{ fontSize: 14, lineHeight: 1.2, overflowWrap: "anywhere" }}>
+                      {team.name}
+                    </b>
+                    <small style={{ color: "var(--muted, #64748b)", fontSize: 10, fontWeight: 700, letterSpacing: ".06em" }}>
+                      {visual.badge} {visual.flag ? "NATIONAL TEAM" : "TEAM"}
+                    </small>
+                  </span>
                 </span>
+
+                <span style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 6 }}>
+                  <b style={{ fontSize: 25, lineHeight: 1, letterSpacing: "-.04em", color: visual.color }}>
+                    {percentage}%
+                  </b>
+                  <span style={{ color: "var(--muted, #64748b)", fontSize: 10, fontWeight: 700 }}>
+                    FAN SUPPORT
+                  </span>
+                </span>
+
                 <span
                   style={{
                     height: 7,
                     borderRadius: 99,
-                    background: "var(--line, #e2e8f0)",
+                    background: "#e8edf3",
                     overflow: "hidden",
                     display: "block",
                   }}
@@ -1664,21 +1802,26 @@ function PredictionPanel({
                       height: "100%",
                       width: `${Math.max(0, Math.min(100, percentage))}%`,
                       borderRadius: 99,
-                      background: "var(--accent, #0ea5e9)",
+                      background: visual.color,
+                      transition: "width .25s ease",
                     }}
                   />
                 </span>
+
                 <span
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
-                    fontSize: 12,
-                    color: "var(--muted, #64748b)",
+                    alignItems: "center",
                     gap: 6,
+                    color: "var(--muted, #64748b)",
+                    fontSize: 10,
                   }}
                 >
-                  <span>{count} votes</span>
-                  <b style={{ color: "var(--ink, #17212f)" }}>{percentage}%</b>
+                  <span style={{ fontWeight: 700 }}>{count.toLocaleString()} {count === 1 ? "VOTE" : "VOTES"}</span>
+                  <b style={{ color: alreadyVoted ? "#15803d" : chosen ? visual.color : "var(--muted, #64748b)", fontSize: 9, letterSpacing: ".07em" }}>
+                    {alreadyVoted ? "YOUR VOTE" : chosen ? "SELECTED" : "CHOOSE TEAM"}
+                  </b>
                 </span>
               </button>
             );
