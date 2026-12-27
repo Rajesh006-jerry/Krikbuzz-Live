@@ -7172,3 +7172,19 @@ body[data-krikbuzz-theme="dark"] .mobile-settings-btn {
   font-size: 14px !important;
   line-height: 1.65 !important;
 }
+
+/* Mobile Predict tab: show match insights immediately below the winner vote card. */
+@media (min-width: 761px) {
+  .mobile-match-insights {
+    display: none !important;
+  }
+}
+@media (max-width: 760px) {
+  .app-shell[data-mobile-view="predict"] .mobile-match-insights:not([hidden]) {
+    display: block !important;
+    order: 2 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin-top: 12px !important;
+  }
+}
