@@ -3356,6 +3356,29 @@ function AdminDashboard({ session, onLogout, theme, onThemeChange }) {
     <div
       className={`admin-shell ${theme === "dark" ? "admin-dark" : "admin-light"}`}
     >
+      <style>{`
+        .admin-mobile-logout { display: none; }
+        @media (max-width: 760px) {
+          .admin-topbar > div:first-child { min-width: 0; flex: 1; }
+          .admin-top-actions { flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; max-width: 170px; }
+          .admin-mobile-logout {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            min-height: 32px;
+            padding: 0 9px;
+            border: 1px solid rgba(220, 70, 70, 0.22);
+            border-radius: 9px;
+            background: rgba(220, 70, 70, 0.08);
+            color: #d04b56;
+            font: 750 10px/1 "DM Sans", Inter, system-ui, sans-serif;
+            white-space: nowrap;
+            cursor: pointer;
+          }
+          .admin-mobile-logout:active { transform: scale(0.97); }
+        }
+      `}</style>
       <aside className="admin-sidebar">
         <div className="admin-brand">
           <span className="admin-brand-mark">K</span>
@@ -3444,6 +3467,16 @@ function AdminDashboard({ session, onLogout, theme, onThemeChange }) {
               title="Refresh dashboard"
             >
               ↻
+            </button>
+            <button
+              type="button"
+              className="admin-mobile-logout"
+              onClick={onLogout}
+              aria-label="Log out of admin dashboard"
+              title="Log out"
+            >
+              <span aria-hidden="true">↪</span>
+              <span>Logout</span>
             </button>
             <div className="admin-top-avatar">
               {user.avatar ? (
