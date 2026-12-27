@@ -868,23 +868,48 @@ function MatchCard({ match, selected, onClick, isDemo = false }) {
   );
 }
 
-function ChatPanel({ user, token, matchId, onClose }) {
+function ChatPanel({
+  user,
+  token,
+  matchId,
+  matchTitle = "Match chat",
+  matchClosed = false,
+  onClose,
+}) {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [reply, setReply] = useState(null);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [closed, setClosed] = useState(Boolean(matchClosed));
   const socketRef = useRef(null);
   const listRef = useRef(null);
+
   useEffect(() => {
     let mounted = true;
+    setMessages([]);
+    setText("");
+    setReply(null);
+    setError("");
+    setClosed(Boolean(matchClosed));
+
+    if (!matchId || matchClosed) {
+      return () => {
+        mounted = false;
+      };
+    }
+
     const mergeMessages = (incoming) => {
       if (!mounted || !Array.isArray(incoming)) return;
       setMessages((current) => {
         const byId = new Map(
           current.map((message) => [String(message._id), message]),
         );
-        incoming.forEach((message) => byId.set(String(message._id), message));
+        incoming.forEach((message) => {
+          if (String(message.matchId) === String(matchId)) {
+            byId.set(String(message._id), message);
+          }
+        });
         return [...byId.values()]
           .sort(
             (a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
@@ -892,6 +917,7 @@ function ChatPanel({ user, token, matchId, onClose }) {
           .slice(-200);
       });
     };
+
     const socketOptions = {
       auth: { token },
       transports: ["websocket", "polling"],
@@ -902,7 +928,7 @@ function ChatPanel({ user, token, matchId, onClose }) {
     socketRef.current = socket;
     socket.on("connect", () => socket.emit("join", { matchId }));
     socket.on("chat:history", (history) => {
-      if (mounted) setMessages(history || []);
+      if (mounted) mergeMessages(history || []);
     });
     socket.on("chat:message", (message) => mergeMessages([message]));
     socket.on("chat:deleted", (id) =>
@@ -910,28 +936,52 @@ function ChatPanel({ user, token, matchId, onClose }) {
         all.filter((message) => String(message._id) !== String(id)),
       ),
     );
+    socket.on("chat:closed", () => {
+      if (!mounted) return;
+      setClosed(true);
+      setMessages([]);
+      setReply(null);
+      setText("");
+      setError("This match has ended. Its match chat has been cleared.");
+    });
+    socket.on("chat:error", (message) => {
+      if (mounted) setError(message || "Could not open this match chat.");
+    });
     socket.on("connect_error", () =>
       setError("Chat connection interrupted. Reconnecting…"),
     );
-    // REST history is a fallback if the socket reconnects slowly; the server returns legacy messages too.
+
     API(`/api/matches/${encodeURIComponent(matchId)}/chat`, {}, token)
-      .then((data) => mergeMessages(data.messages || []))
-      .catch((error) => {
-        if (mounted) setError(error.message || "Could not load chat history.");
+      .then((data) => {
+        if (!mounted) return;
+        if (data.closed) {
+          setClosed(true);
+          setMessages([]);
+          setError("This match has ended. Its match chat has been cleared.");
+          return;
+        }
+        mergeMessages(data.messages || []);
+      })
+      .catch((err) => {
+        if (mounted) setError(err.message || "Could not load chat history.");
       });
+
     return () => {
       mounted = false;
       socket.disconnect();
+      if (socketRef.current === socket) socketRef.current = null;
     };
-  }, [token, matchId]);
+  }, [token, matchId, matchClosed]);
+
   useEffect(() => {
     if (listRef.current)
       listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages]);
+
   const send = async (event) => {
     event.preventDefault();
     const value = text.trim();
-    if (!value || sending) return;
+    if (!matchId || closed || !value || sending) return;
     setSending(true);
     setError("");
     try {
@@ -946,12 +996,18 @@ function ChatPanel({ user, token, matchId, onClose }) {
       setText("");
       setReply(null);
     } catch (err) {
+      if (err.message?.toLowerCase().includes("match chat is closed")) {
+        setClosed(true);
+        setMessages([]);
+      }
       setError(err.message);
     } finally {
       setSending(false);
     }
   };
+
   const deleteMessage = async (id) => {
+    if (!matchId || closed) return;
     try {
       await API(
         `/api/matches/${encodeURIComponent(matchId)}/chat/${id}`,
@@ -962,6 +1018,7 @@ function ChatPanel({ user, token, matchId, onClose }) {
       setError(err.message);
     }
   };
+
   const reactions = [
     { text: "🔥", label: "Fire" },
     { text: "👏", label: "Applause" },
@@ -969,6 +1026,7 @@ function ChatPanel({ user, token, matchId, onClose }) {
     { text: "🏏", label: "Cricket" },
     { text: "🎉", label: "Celebrate" },
   ];
+
   return (
     <section className="panel chat-panel">
       <header className="chat-header">
@@ -977,29 +1035,49 @@ function ChatPanel({ user, token, matchId, onClose }) {
             className="chat-close-btn"
             type="button"
             onClick={onClose}
-            aria-label="Close group chat"
+            aria-label="Close match chat"
           >
             ←
           </button>
         )}
-        <button className="chat-avatar" aria-label="Krikbuzz match fans">
+        <button className="chat-avatar" aria-label="Match chat">
           🏏
         </button>
         <div>
-          <h2>Match Fans</h2>
-          <small>{user.name || user.username} · live group</small>
+          <h2>{matchTitle}</h2>
+          <small>
+            {closed || matchClosed
+              ? "Match ended · chat cleared"
+              : matchId
+                ? "Match-specific fan chat"
+                : "Select a match to start chatting"}
+          </small>
         </div>
       </header>
       <div className="chat-body" ref={listRef} aria-live="polite">
-        <div className="chat-day">TODAY · MATCH CHAT</div>
-        {!messages.length && (
+        <div className="chat-day">
+          {matchId ? `${matchTitle} · MATCH CHAT` : "MATCH CHAT"}
+        </div>
+        {!matchId && (
           <div className="chat-empty">
-            No messages yet. Start the conversation!
+            Select a live or upcoming match to open its private match chat.
           </div>
         )}
-        {messages.map((message) => {
+        {(closed || matchClosed) && (
+          <div className="chat-empty">
+            This match has ended. The messages in this match chat have been
+            removed.
+          </div>
+        )}
+        {matchId && !closed && !matchClosed && !messages.length && (
+          <div className="chat-empty">
+            No messages in this match chat yet. Start the conversation!
+          </div>
+        )}
+        {!closed && !matchClosed && messages.map((message) => {
           const mine =
-            message.userId === user.id || message.username === user.username;
+            String(message.userId) === String(user.id) ||
+            message.username === user.username;
           const displayName =
             message.displayName || message.name || message.username || "Fan";
           const avatar = message.avatar || "";
@@ -1034,6 +1112,7 @@ function ChatPanel({ user, token, matchId, onClose }) {
                     })}
                   </time>
                   <button
+                    type="button"
                     onClick={() => setReply(message)}
                     aria-label="Reply to message"
                   >
@@ -1041,6 +1120,7 @@ function ChatPanel({ user, token, matchId, onClose }) {
                   </button>
                   {user.role === "admin" && (
                     <button
+                      type="button"
                       onClick={() => deleteMessage(message._id)}
                       aria-label="Delete message"
                     >
@@ -1053,51 +1133,56 @@ function ChatPanel({ user, token, matchId, onClose }) {
           );
         })}
       </div>
-      <div className="chat-quick" aria-label="Quick reactions">
-        {reactions.map((reaction) => (
-          <button
-            type="button"
-            key={reaction.label}
-            aria-label={reaction.label}
-            title={reaction.label}
-            onClick={() => setText((old) => `${old}${reaction.text}`)}
-          >
-            {reaction.text}
-          </button>
-        ))}
-      </div>
-      <form className="chat-compose" onSubmit={send}>
-        {reply && (
-          <div className="replying">
-            Replying to {reply.username}
-            <button type="button" onClick={() => setReply(null)}>
-              Cancel
-            </button>
+      {!closed && !matchClosed && matchId && (
+        <>
+          <div className="chat-quick" aria-label="Quick reactions">
+            {reactions.map((reaction) => (
+              <button
+                type="button"
+                key={reaction.label}
+                aria-label={reaction.label}
+                title={reaction.label}
+                onClick={() => setText((old) => `${old}${reaction.text}`)}
+              >
+                {reaction.text}
+              </button>
+            ))}
           </div>
-        )}
-        {error && (
-          <div className="chat-error" role="status">
-            {error}
-          </div>
-        )}
-        <div className="compose-row">
-          <input
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            maxLength={300}
-            placeholder="Type a message…"
-            aria-label="Type a chat message"
-          />
-          <button
-            className="send-btn"
-            disabled={!text.trim() || sending}
-            aria-label="Send message"
-          >
-            ➤
-          </button>
-        </div>
-        <small>Be respectful. Messages are moderated and rate-limited.</small>
-      </form>
+          <form className="chat-compose" onSubmit={send}>
+            {reply && (
+              <div className="replying">
+                Replying to {reply.username}
+                <button type="button" onClick={() => setReply(null)}>
+                  Cancel
+                </button>
+              </div>
+            )}
+            {error && (
+              <div className="chat-error" role="status">
+                {error}
+              </div>
+            )}
+            <div className="compose-row">
+              <input
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                maxLength={300}
+                placeholder={`Message ${matchTitle} fans…`}
+                aria-label="Type a match chat message"
+                disabled={closed || sending}
+              />
+              <button
+                className="send-btn"
+                disabled={!text.trim() || sending || closed}
+                aria-label="Send message"
+              >
+                ➤
+              </button>
+            </div>
+            <small>Only users in this match chat can see these messages.</small>
+          </form>
+        </>
+      )}
     </section>
   );
 }
@@ -1961,13 +2046,14 @@ function Dashboard({
     if (!token || !notificationsEnabled || typeof Notification === "undefined")
       return;
     const options = { auth: { token }, transports: ["websocket", "polling"] };
+    if (!selected || selected === "demo") return;
     const socket = API_BASE_URL ? io(API_BASE_URL, options) : io(options);
-    socket.on("connect", () => socket.emit("join", { matchId: "community" }));
+    socket.on("connect", () => socket.emit("join", { matchId: String(selected) }));
     socket.on("chat:message", async (message) => {
       const mine =
         message.userId === user.id || message.username === user.username;
       if (mine || Notification.permission !== "granted") return;
-      const title = `${message.displayName || message.name || message.username || "Fan"} · Match Fans`;
+      const title = `${message.displayName || message.name || message.username || "Fan"} · Match chat`;
       const details = {
         body: message.text,
         icon: "/icon.svg",
@@ -1980,7 +2066,7 @@ function Dashboard({
       } catch {}
     });
     return () => socket.disconnect();
-  }, [token, notificationsEnabled, user.id, user.username]);
+  }, [token, notificationsEnabled, user.id, user.username, selected]);
   const toggleNotifications = async () => {
     if (notificationsEnabled) {
       setNotificationsEnabled(false);
@@ -2144,6 +2230,35 @@ function Dashboard({
     }
   };
   const selectedMatch = selectedReal || selectedUpcoming;
+  const chatTeamNames = [
+    displayText(
+      selectedMatch?.team1?.short_name || selectedMatch?.team1?.name || selectedMatch?.team1Name,
+      "",
+    ),
+    displayText(
+      selectedMatch?.team2?.short_name || selectedMatch?.team2?.name || selectedMatch?.team2Name,
+      "",
+    ),
+  ].filter(Boolean);
+  const chatMatchTitle = selectedMatch
+    ? chatTeamNames.length === 2
+      ? `${chatTeamNames[0]} vs ${chatTeamNames[1]}`
+      : displayText(selectedMatch.description || selectedMatch.seriesName, "Match chat")
+    : "Match chat";
+  const selectedChatIsClosed = Boolean(
+    selectedReal && isCompletedMatch(selectedReal),
+  );
+
+  // Ask the backend to permanently close and clear this match's chat when the
+  // Cricbuzz feed marks the selected fixture as completed.
+  useEffect(() => {
+    if (!selected || !selectedChatIsClosed) return;
+    API(
+      `/api/matches/${encodeURIComponent(selected)}/chat/close`,
+      { method: "POST" },
+      token,
+    ).catch(() => {});
+  }, [selected, selectedChatIsClosed, token]);
   const stateLabel = selectedMatch
     ? `${selectedMatch.description || (selectedUpcoming ? "Upcoming match" : "Live match")} · ${selectedMatch.seriesName || "Cricbuzz data"}`
     : "Waiting for a real live match";
@@ -2255,16 +2370,18 @@ function Dashboard({
           className="mobile-chat-overlay"
           role="dialog"
           aria-modal="true"
-          aria-label="Match Fans group chat"
+          aria-label={`${chatMatchTitle} match chat`}
           onClick={(event) => {
             if (event.target === event.currentTarget) setChatOpen(false);
           }}
         >
           <ChatPanel
-            key="mobile-community-chat"
+            key={`mobile-match-chat-${selected || "none"}`}
             user={user}
             token={token}
-            matchId="community"
+            matchId={selected && selected !== "demo" ? String(selected) : ""}
+            matchTitle={chatMatchTitle}
+            matchClosed={selectedChatIsClosed}
             onClose={() => setChatOpen(false)}
           />
         </div>,
@@ -3002,135 +3119,6 @@ function Dashboard({
                 }
               />
 
-              <section
-                className="panel desktop-match-insights mobile-match-insights"
-                aria-live="polite"
-                hidden={!isMobile || activeView !== "predict"}
-              >
-                <div className="section-heading">
-                  <div>
-                    <p className="eyebrow">MATCH CENTRE</p>
-                    <h2>Live match insights</h2>
-                  </div>
-                  <button
-                    className={`insight-refresh ${insightsRefreshing ? "is-refreshing" : ""}`}
-                    type="button"
-                    onClick={refreshMatchInsights}
-                    disabled={
-                      (!selectedReal && !selectedUpcoming) || insightsRefreshing
-                    }
-                    aria-label="Refresh selected match details"
-                    title="Refresh selected match details"
-                  >
-                    {insightsRefreshing ? "Refreshing…" : "↻ Refresh"}
-                  </button>
-                </div>
-                {!selectedMatch ? (
-                  <p className="insight-muted">
-                    Select a match to see its score, current batters and match
-                    status.
-                  </p>
-                ) : (
-                  <>
-                    <div className="insight-status">
-                      <span
-                        className={`insight-status-dot ${selectedUpcoming ? "upcoming" : isCompletedMatch(selectedReal) ? "result" : "live"}`}
-                      />
-                      {selectedUpcoming
-                        ? "UPCOMING FIXTURE"
-                        : selectedReal?.status_category === "completed" ||
-                            isCompletedMatch(selectedReal)
-                          ? "MATCH RESULT"
-                          : "LIVE MATCH"}
-                      <small>
-                        {liveExternal?.updated_at
-                          ? `Updated ${new Date(liveExternal.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-                          : externalScorecard?.updated_at
-                            ? `Scorecard ${new Date(externalScorecard.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-                            : "Waiting for score update"}
-                      </small>
-                    </div>
-                    <div className="insight-score-line">
-                      <div>
-                        <b>
-                          {displayText(
-                            liveExternal?.batting_team?.name ||
-                              scorecardInnings?.batting_team?.name ||
-                              scoreName,
-                            "Batting team",
-                          )}
-                        </b>
-                        <small>
-                          {selectedMatch.description ||
-                            selectedMatch.seriesName ||
-                            "Selected match"}
-                        </small>
-                      </div>
-                      <strong>
-                        {(liveExternal?.batting_team?.runs ??
-                          scorecardInnings?.score?.runs ??
-                          displayRuns) != null
-                          ? `${liveExternal?.batting_team?.runs ?? scorecardInnings?.score?.runs ?? displayRuns}/${liveExternal?.batting_team?.wickets ?? scorecardInnings?.score?.wickets ?? displayWickets ?? 0}`
-                          : "—"}
-                      </strong>
-                    </div>
-                    <div className="insight-mini-grid">
-                      <div>
-                        <b>
-                          {liveExternal?.overs ??
-                            scorecardInnings?.score?.overs ??
-                            displayOvers ??
-                            "—"}
-                        </b>
-                        <small>Overs</small>
-                      </div>
-                      <div>
-                        <b>
-                          {liveExternal?.current_run_rate ??
-                            scorecardInnings?.score?.run_rate ??
-                            currentRate ??
-                            "—"}
-                        </b>
-                        <small>Run rate</small>
-                      </div>
-                      <div>
-                        <b>{liveExternal?.required_run_rate ?? "—"}</b>
-                        <small>Required</small>
-                      </div>
-                    </div>
-                    <div className="insight-divider" />
-                    <h3>At the crease</h3>
-                    {currentBatters.length ? (
-                      currentBatters.map((player) => (
-                        <div
-                          className="insight-player"
-                          key={player.id || player.name}
-                        >
-                          <span>{player.name}</span>
-                          <b>
-                            {player.runs ?? 0} ({player.balls ?? 0})
-                          </b>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="insight-muted">
-                        Batter details are not available in the current live
-                        feed.
-                      </p>
-                    )}
-                    <div className="insight-divider" />
-                    <h3>Last available delivery</h3>
-                    <p className="insight-last-ball">
-                      {externalCommentary ||
-                        allMatchBalls.at(-1)?.text ||
-                        liveExternal?.status ||
-                        selectedReal?.status ||
-                        "No delivery commentary is available yet."}
-                    </p>
-                  </>
-                )}
-              </section>
-
               <AskMatch
                 hidden={isMobile && activeView !== "ask"}
                 token={token}
@@ -3140,7 +3128,14 @@ function Dashboard({
 
             <aside className="right-column">
               {!isMobile && (
-                <ChatPanel user={user} token={token} matchId="community" />
+                <ChatPanel
+                  key={`desktop-match-chat-${selected || "none"}`}
+                  user={user}
+                  token={token}
+                  matchId={selected && selected !== "demo" ? String(selected) : ""}
+                  matchTitle={chatMatchTitle}
+                  matchClosed={selectedChatIsClosed}
+                />
               )}
               <section
                 className="panel desktop-match-insights"
@@ -3301,10 +3296,10 @@ function Dashboard({
             }}
             aria-haspopup="dialog"
             aria-expanded={chatOpen}
-            aria-label="Open Match Fans group chat"
+            aria-label={`Open ${chatMatchTitle} match chat`}
           >
             <UiIcon name="chat" size={22} />
-            <small>Match Fans</small>
+            <small>Match chat</small>
           </button>
         )}
       </div>
