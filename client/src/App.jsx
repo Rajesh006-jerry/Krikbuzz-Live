@@ -3002,6 +3002,135 @@ function Dashboard({
                 }
               />
 
+              <section
+                className="panel desktop-match-insights mobile-match-insights"
+                aria-live="polite"
+                hidden={!isMobile || activeView !== "predict"}
+              >
+                <div className="section-heading">
+                  <div>
+                    <p className="eyebrow">MATCH CENTRE</p>
+                    <h2>Live match insights</h2>
+                  </div>
+                  <button
+                    className={`insight-refresh ${insightsRefreshing ? "is-refreshing" : ""}`}
+                    type="button"
+                    onClick={refreshMatchInsights}
+                    disabled={
+                      (!selectedReal && !selectedUpcoming) || insightsRefreshing
+                    }
+                    aria-label="Refresh selected match details"
+                    title="Refresh selected match details"
+                  >
+                    {insightsRefreshing ? "Refreshing…" : "↻ Refresh"}
+                  </button>
+                </div>
+                {!selectedMatch ? (
+                  <p className="insight-muted">
+                    Select a match to see its score, current batters and match
+                    status.
+                  </p>
+                ) : (
+                  <>
+                    <div className="insight-status">
+                      <span
+                        className={`insight-status-dot ${selectedUpcoming ? "upcoming" : isCompletedMatch(selectedReal) ? "result" : "live"}`}
+                      />
+                      {selectedUpcoming
+                        ? "UPCOMING FIXTURE"
+                        : selectedReal?.status_category === "completed" ||
+                            isCompletedMatch(selectedReal)
+                          ? "MATCH RESULT"
+                          : "LIVE MATCH"}
+                      <small>
+                        {liveExternal?.updated_at
+                          ? `Updated ${new Date(liveExternal.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                          : externalScorecard?.updated_at
+                            ? `Scorecard ${new Date(externalScorecard.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                            : "Waiting for score update"}
+                      </small>
+                    </div>
+                    <div className="insight-score-line">
+                      <div>
+                        <b>
+                          {displayText(
+                            liveExternal?.batting_team?.name ||
+                              scorecardInnings?.batting_team?.name ||
+                              scoreName,
+                            "Batting team",
+                          )}
+                        </b>
+                        <small>
+                          {selectedMatch.description ||
+                            selectedMatch.seriesName ||
+                            "Selected match"}
+                        </small>
+                      </div>
+                      <strong>
+                        {(liveExternal?.batting_team?.runs ??
+                          scorecardInnings?.score?.runs ??
+                          displayRuns) != null
+                          ? `${liveExternal?.batting_team?.runs ?? scorecardInnings?.score?.runs ?? displayRuns}/${liveExternal?.batting_team?.wickets ?? scorecardInnings?.score?.wickets ?? displayWickets ?? 0}`
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="insight-mini-grid">
+                      <div>
+                        <b>
+                          {liveExternal?.overs ??
+                            scorecardInnings?.score?.overs ??
+                            displayOvers ??
+                            "—"}
+                        </b>
+                        <small>Overs</small>
+                      </div>
+                      <div>
+                        <b>
+                          {liveExternal?.current_run_rate ??
+                            scorecardInnings?.score?.run_rate ??
+                            currentRate ??
+                            "—"}
+                        </b>
+                        <small>Run rate</small>
+                      </div>
+                      <div>
+                        <b>{liveExternal?.required_run_rate ?? "—"}</b>
+                        <small>Required</small>
+                      </div>
+                    </div>
+                    <div className="insight-divider" />
+                    <h3>At the crease</h3>
+                    {currentBatters.length ? (
+                      currentBatters.map((player) => (
+                        <div
+                          className="insight-player"
+                          key={player.id || player.name}
+                        >
+                          <span>{player.name}</span>
+                          <b>
+                            {player.runs ?? 0} ({player.balls ?? 0})
+                          </b>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="insight-muted">
+                        Batter details are not available in the current live
+                        feed.
+                      </p>
+                    )}
+                    <div className="insight-divider" />
+                    <h3>Last available delivery</h3>
+                    <p className="insight-last-ball">
+                      {externalCommentary ||
+                        allMatchBalls.at(-1)?.text ||
+                        liveExternal?.status ||
+                        selectedReal?.status ||
+                        "No delivery commentary is available yet."}
+                    </p>
+                  </>
+                )}
+              </section>
+
               <AskMatch
                 hidden={isMobile && activeView !== "ask"}
                 token={token}
