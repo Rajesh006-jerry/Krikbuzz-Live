@@ -63,6 +63,11 @@ const Delivery = mongoose.models.Delivery || mongoose.model("Delivery", delivery
 const Prediction = mongoose.models.Prediction || mongoose.model("Prediction", predictionSchema);
 const WinnerVote = mongoose.models.WinnerVote || mongoose.model("WinnerVote", winnerVoteSchema, "winner_votes");
 const ChatMessage = mongoose.models.Message || mongoose.model("Message", chatSchema, "messages");
+const closedMatchChatSchema = new mongoose.Schema({
+  matchId: { type: String, required: true, unique: true },
+  closedAt: { type: Date, default: Date.now },
+}, { timestamps: true, collection: "closed_match_chats" });
+const ClosedMatchChat = mongoose.models.ClosedMatchChat || mongoose.model("ClosedMatchChat", closedMatchChatSchema);
 const PushSubscription = mongoose.models.PushSubscription || mongoose.model("PushSubscription", pushSchema);
 
 const app = express();
@@ -866,20 +871,114 @@ async function enrichChatMessages(messages) {
   });
 }
 
+function validMatchChatId(value) {
+  const id = String(value || "").trim();
+  return Boolean(
+    id &&
+    id.length <= 80 &&
+    /^[a-z0-9_-]+$/i.test(id) &&
+    !["community", "demo"].includes(id.toLowerCase()),
+  );
+}
+
+function extractScraperMatchRows(payload) {
+  const groups = Array.isArray(payload)
+    ? payload
+    : (payload?.groups || payload?.data?.groups || payload?.typeMatches || []);
+  const matches = [];
+  for (const group of groups) {
+    const seriesRows = group?.series || group?.seriesMatches || [];
+    for (const row of seriesRows) {
+      const series = row?.seriesAdWrapper || row;
+      for (const raw of series?.matches || []) {
+        matches.push(raw?.matchInfo ? { ...raw.matchInfo, ...raw.matchScore } : raw);
+      }
+    }
+    for (const raw of group?.matches || []) {
+      matches.push(raw?.matchInfo ? { ...raw.matchInfo, ...raw.matchScore } : raw);
+    }
+  }
+  return matches;
+}
+
+async function fetchRecentlyCompletedMatchIds() {
+  const response = await fetch(`${SCORE_API}/matches/recent`, {
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`Recent matches API returned HTTP ${response.status}`);
+  const payload = await response.json();
+  return new Set(
+    extractScraperMatchRows(payload)
+      .map((match) => String(match?.matchId ?? match?.id ?? ""))
+      .filter(validMatchChatId),
+  );
+}
+
+async function closeMatchChat(matchId) {
+  const id = String(matchId);
+  if (!validMatchChatId(id)) return false;
+  let newlyClosed = false;
+  try {
+    await ClosedMatchChat.create({ matchId: id });
+    newlyClosed = true;
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+  }
+  // Always repeat the delete so a retry repairs a partial previous cleanup.
+  await ChatMessage.deleteMany({ matchId: id });
+  if (newlyClosed) {
+    const room = `match:${id}`;
+    io.to(room).emit("chat:closed", {
+      matchId: id,
+      message: "This match has ended. Its match chat has been cleared.",
+    });
+    io.in(room).socketsLeave(room);
+  }
+  return true;
+}
+
+async function cleanupCompletedMatchChats() {
+  const completedIds = await fetchRecentlyCompletedMatchIds();
+  for (const id of completedIds) {
+    await closeMatchChat(id);
+  }
+  if (completedIds.size) {
+    console.info(`[match-chat] Cleared chats for ${completedIds.size} recently completed matches.`);
+  }
+}
+
+async function verifyAndCloseCompletedMatchChat(matchId) {
+  const id = String(matchId);
+  if (await ClosedMatchChat.exists({ matchId: id })) return true;
+  const completedIds = await fetchRecentlyCompletedMatchIds();
+  if (!completedIds.has(id)) return false;
+  await closeMatchChat(id);
+  return true;
+}
+
 async function createChatMessage(matchId, user, text, replyTo) {
+  const id = String(matchId || "").trim();
+  if (!validMatchChatId(id)) {
+    return { error: "Select a live or upcoming match to use its match chat.", status: 400 };
+  }
+  if (await ClosedMatchChat.exists({ matchId: id })) {
+    return { error: "This match chat is closed because the match has ended.", status: 410 };
+  }
   if (!text || text.length > 300) return { error: "Message must be between 1 and 300 characters.", status: 400 };
   if (!allowChat(user.sub)) return { error: "Chat limit reached. Please wait a few seconds.", status: 429 };
   if (await aiModeration(text)) return { error: "This message was blocked by chat moderation.", status: 422 };
   let reply = undefined;
   if (replyTo && mongoose.isValidObjectId(replyTo)) {
-    const old = await ChatMessage.findById(replyTo);
+    // Replies must reference a message from this same match room.
+    const old = await ChatMessage.findOne({ _id: replyTo, matchId: id });
     if (old) reply = { username: old.username || old.user || "Fan", text: String(old.text || "").slice(0, 100) };
   }
-  const created = await ChatMessage.create({ matchId, userId: user.sub, username: user.username, text, replyTo });
+  const created = await ChatMessage.create({ matchId: id, userId: user.sub, username: user.username, text, replyTo: reply ? { username: reply.username, text: reply.text } : undefined });
   const message = (await enrichChatMessages([created.toObject()]))[0];
-  io.to(`match:${matchId}`).emit("chat:message", message);
+  io.to(`match:${id}`).emit("chat:message", message);
   return { message };
 }
+
 app.post("/api/matches/:id/chat", auth, async (req, res) => {
   try {
     const result = await createChatMessage(req.params.id, req.user, String(req.body.text || "").trim(), req.body.replyTo);
@@ -888,17 +987,31 @@ app.post("/api/matches/:id/chat", auth, async (req, res) => {
   } catch { res.status(500).json({ error: "Could not send chat message." }); }
 });
 app.get("/api/matches/:id/chat", auth, async (req, res) => {
-  const filter = req.params.id === "community" ? {} : { matchId: req.params.id };
-  const messages = await ChatMessage.find(filter).sort({ createdAt: -1 }).limit(100).lean();
-  res.json({ messages: await enrichChatMessages(messages.reverse()) });
+  const matchId = String(req.params.id || "");
+  if (!validMatchChatId(matchId)) return res.status(400).json({ error: "A valid match ID is required. Select a match first." });
+  const closed = Boolean(await ClosedMatchChat.exists({ matchId }));
+  if (closed) return res.json({ messages: [], closed: true });
+  const messages = await ChatMessage.find({ matchId }).sort({ createdAt: -1 }).limit(100).lean();
+  res.json({ messages: await enrichChatMessages(messages.reverse()), closed: false });
+});
+app.post("/api/matches/:id/chat/close", auth, async (req, res) => {
+  const matchId = String(req.params.id || "");
+  if (!validMatchChatId(matchId)) return res.status(400).json({ error: "A valid match ID is required." });
+  try {
+    const closed = await verifyAndCloseCompletedMatchChat(matchId);
+    if (!closed) return res.status(409).json({ error: "The cricket feed has not confirmed that this match has ended yet." });
+    return res.json({ status: "closed", matchId, messagesCleared: true });
+  } catch (error) {
+    console.warn(`[match-chat] Could not verify completion for ${matchId}:`, error.message);
+    return res.status(503).json({ error: "Could not verify match completion. The chat has not been deleted." });
+  }
 });
 app.delete("/api/matches/:id/chat/:messageId", auth, adminOnly, async (req, res) => {
-  if (!mongoose.isValidObjectId(req.params.messageId)) return res.sendStatus(404);
-  const deleteFilter = req.params.id === "community"
-    ? { _id: req.params.messageId }
-    : { _id: req.params.messageId, matchId: req.params.id };
-  await ChatMessage.findOneAndDelete(deleteFilter);
-  io.to(`match:${req.params.id}`).emit("chat:deleted", req.params.messageId);
+  const matchId = String(req.params.id || "");
+  if (!validMatchChatId(matchId) || !mongoose.isValidObjectId(req.params.messageId)) return res.sendStatus(404);
+  const deleted = await ChatMessage.findOneAndDelete({ _id: req.params.messageId, matchId });
+  if (!deleted) return res.sendStatus(404);
+  io.to(`match:${matchId}`).emit("chat:deleted", req.params.messageId);
   res.json({ status: "deleted" });
 });
 
@@ -1035,25 +1148,42 @@ io.use(async (socket, next) => {
   }
 });
 io.on("connection", (socket) => {
-  socket.on("join", async ({ matchId = "demo" } = {}) => {
-    const room = `match:${String(matchId).slice(0, 80)}`;
-    for (const joined of socket.rooms) if (joined.startsWith("match:")) socket.leave(joined);
+  socket.on("join", async ({ matchId } = {}) => {
+    for (const joined of socket.rooms) {
+      if (joined.startsWith("match:")) socket.leave(joined);
+    }
+    const id = String(matchId || "").trim();
+    if (!validMatchChatId(id)) {
+      socket.emit("chat:history", []);
+      socket.emit("chat:error", "Select a live or upcoming match to open its chat.");
+      return;
+    }
+    const room = `match:${id}`;
     socket.join(room);
-    const filter = matchId === "community" ? {} : { matchId };
-    const messages = await ChatMessage.find(filter).sort({ createdAt: -1 }).limit(100).lean();
+    if (await ClosedMatchChat.exists({ matchId: id })) {
+      socket.leave(room);
+      socket.emit("chat:history", []);
+      socket.emit("chat:closed", { matchId: id, message: "This match has ended. Its match chat has been cleared." });
+      return;
+    }
+    const messages = await ChatMessage.find({ matchId: id }).sort({ createdAt: -1 }).limit(100).lean();
+    // Recheck after the read in case the completion cleanup ran while loading history.
+    if (await ClosedMatchChat.exists({ matchId: id })) {
+      socket.leave(room);
+      socket.emit("chat:history", []);
+      socket.emit("chat:closed", { matchId: id, message: "This match has ended. Its match chat has been cleared." });
+      return;
+    }
     socket.emit("chat:history", await enrichChatMessages(messages.reverse()));
   });
   socket.on("chat:send", async (payload = {}, ack = () => {}) => {
     if (!socket.data.user) return ack({ error: "Sign in to chat." });
+    const id = String(payload.matchId || "").trim();
+    if (!socket.rooms.has(`match:${id}`)) return ack({ error: "Join this match chat before sending a message." });
     try {
-      const result = await createChatMessage(String(payload.matchId || "demo"), socket.data.user, String(payload.text || "").trim(), payload.replyTo);
+      const result = await createChatMessage(id, socket.data.user, String(payload.text || "").trim(), payload.replyTo);
       ack(result.error ? { error: result.error, status: result.status } : { message: result.message });
     } catch { ack({ error: "Could not send message." }); }
-  });
-  // Backwards compatibility with the first client build.
-  socket.on("send", async (payload = {}) => {
-    if (!socket.data.user) return;
-    try { await createChatMessage("demo", socket.data.user, String(payload.text || "").trim(), payload.replyTo); } catch {}
   });
   socket.on("delete", async (id) => {
     if (socket.data.user?.role !== "admin" || !mongoose.isValidObjectId(id)) return;
@@ -1103,7 +1233,12 @@ app.use(express.static("../client/dist"));
 app.get("*", (_req, res) => res.sendFile(new URL("../client/dist/index.html", import.meta.url).pathname));
 
 await mongoose.connect(MONGO_URI);
-await User.init(); await Delivery.init(); await Prediction.init(); await WinnerVote.init(); await ChatMessage.init();
+await User.init(); await Delivery.init(); await Prediction.init(); await WinnerVote.init(); await ChatMessage.init(); await ClosedMatchChat.init();
+cleanupCompletedMatchChats().catch((error) => console.warn("[match-chat] Initial cleanup skipped:", error.message));
+const matchChatCleanupTimer = setInterval(() => {
+  cleanupCompletedMatchChats().catch((error) => console.warn("[match-chat] Scheduled cleanup skipped:", error.message));
+}, 120000);
+matchChatCleanupTimer.unref?.();
 if (ADMIN_USERNAME && ADMIN_PASSWORD) {
   const username = ADMIN_USERNAME.toLowerCase();
   await User.findOneAndUpdate({ username }, { $set: { username, name: "Krikbuzz Admin", hash: await bcrypt.hash(ADMIN_PASSWORD, 12), role: "admin" } }, { upsert: true, new: true, setDefaultsOnInsert: true });
